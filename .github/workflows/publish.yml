@@ -1,0 +1,74 @@
+name: Native Prismedia builds
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: prismedia-release
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/dennysubke/prismedia-umbrel
+jobs:
+  native:
+    if: github.repository == 'dennysubke/prismedia-umbrel' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    outputs:
+      amd64: ${{ steps.push.outputs.amd64 }}
+      arm64: ${{ steps.push.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Fetch and verify the release
+        run: bash prepare.sh source
+      - name: Build native image
+        run: |
+          tag="$IMAGE:build-${GITHUB_SHA}-${{ matrix.arch }}"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          docker buildx build --load --provenance=false --platform linux/${{ matrix.arch }} -f Dockerfile \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$tag" source
+      - name: Verify native app and persisted state
+        run: bash smoke.sh "$TAG" '${{ matrix.arch }}'
+      - name: Publish tested architecture
+        id: push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$TAG" | tee "$RUNNER_TEMP/push.log"
+          digest=$(awk '/digest: sha256:/ {print $3}' "$RUNNER_TEMP/push.log")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "${{ matrix.arch }}=$digest" >> "$GITHUB_OUTPUT"
+  publish:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Publish verified native digests as one version
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AMD: ${{ needs.native.outputs.amd64 }}
+          ARM: ${{ needs.native.outputs.arm64 }}
+        run: |
+          [[ $AMD =~ ^sha256:[0-9a-f]{64}$ && $ARM =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker buildx imagetools create --tag "$IMAGE:4.0.0" "$IMAGE@$AMD" "$IMAGE@$ARM"
+          docker buildx imagetools inspect --raw "$IMAGE:4.0.0" | jq -e '([.manifests[]|select(.platform.os=="linux")|.platform.architecture]|sort)==["amd64","arm64"]'
