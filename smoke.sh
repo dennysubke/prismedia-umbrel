@@ -16,7 +16,8 @@ for phase in fresh restart; do
     exit 1
   fi
   python3 -c 'import sys,json; h=json.load(open(sys.argv[1])); assert h["version"]=="4.0.0" and h["status"]=="ok"' "$tmp/check"
-  curl -fsS http://127.0.0.1:18008/ -o "$tmp/page"
+  # Prismedia's SPA fallback requires an explicit HTML request, like a browser navigation.
+  curl -fsS -H 'Accept: text/html' http://127.0.0.1:18008/ -o "$tmp/page"
   grep -qi 'content="Prismedia"' "$tmp/page"
   docker exec prism-test sh -ec 'test "$(id -u)" = 1000 && test -s /data/.prismedia-secret && test -s /data/postgres/PG_VERSION && pg_isready -h 127.0.0.1 -U postgres -d prismedia && ffmpeg -version >/dev/null && audiowaveform --version'
   if [[ $phase == fresh ]]; then docker exec prism-test psql -U postgres -d prismedia -v ON_ERROR_STOP=1 -c 'CREATE TABLE smoke_sentinel (id integer); INSERT INTO smoke_sentinel VALUES(73);'; else
